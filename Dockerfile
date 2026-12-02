@@ -1,4 +1,4 @@
-FROM node:lts as frontend
+FROM node:lts AS frontend
 WORKDIR /frontend
 COPY frontend/package.json package.json
 COPY frontend/package-lock.json package-lock.json
@@ -10,7 +10,7 @@ COPY frontend/vite.config.js vite.config.js
 COPY frontend/jsconfig.json jsconfig.json
 RUN npm run build
 
-FROM rust:1-bookworm as backend
+FROM rust:1-bookworm AS backend
 WORKDIR /backend
 COPY backend /backend
 RUN cargo install --path .
