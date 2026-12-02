@@ -108,11 +108,14 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for PictionaryWebSock
         match msg {
             Ok(ws::Message::Ping(msg)) => ctx.pong(&msg),
             Ok(ws::Message::Text(text)) => {
-                self.addr.do_send(WsRoomEvent {
-                    room_id: self.room_id.clone(),
-                    session_id: self.id,
-                    event: serde_json::from_str(&text).unwrap()
-                });
+                match serde_json::from_str::<WsEvent>(&text) {
+                    Ok(event) => self.addr.do_send(WsRoomEvent {
+                        room_id: self.room_id.clone(),
+                        session_id: self.id,
+                        event
+                    }),
+                    Err(e) => println!("Ignoring unparseable message {:?}: {}", text, e),
+                }
             },
             Ok(ws::Message::Binary(bin)) => ctx.binary(bin),
             Ok(ws::Message::Close(_)) => ctx.stop(),
