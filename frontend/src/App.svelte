@@ -72,7 +72,7 @@
 	}
 
 	function joinInputRoom() {
-		joinRoom(inputRoom);
+		joinRoom(inputRoom.trim().toLowerCase());
 	}
 
 	function socketMessage(event) {
@@ -226,7 +226,7 @@
 			Create a Game
 		</button>
 		<p>or</p>
-		<input bind:value={inputRoom} />
+		<input bind:value={inputRoom} autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" />
 		<button on:click={joinInputRoom}>
 			Join a Game
 		</button>

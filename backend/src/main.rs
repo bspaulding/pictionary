@@ -131,7 +131,7 @@ async fn ws_handler(
     println!("Opening socket for room: {:?}", info);
     ws::start(PictionaryWebSocketSession {
         id: Uuid::new_v4(),
-        room_id: info.to_string(),
+        room_id: info.to_lowercase(),
         addr: server.get_ref().clone(),
     }, &req, stream)
 }
