@@ -1,7 +1,7 @@
 use listenfd::ListenFd;
 use actix::*;
 use actix_files as fs;
-use actix_web::{web, App, Error, HttpRequest, HttpResponse, HttpServer, Responder, middleware::Logger};
+use actix_web::{web, App, Error, HttpRequest, HttpResponse, HttpServer, middleware::Logger};
 use actix_web_actors::ws;
 use env_logger;
 use rand::seq::SliceRandom;
@@ -13,7 +13,8 @@ use uuid::Uuid;
 #[rtype(WebSocketConnectedResult)]
 struct WebSocketConnected {
     addr: Recipient<WsEvent>,
-    room_id: String,
+    // None means: create a new room and join it
+    room_id: Option<String>,
 }
 
 #[derive(Message)]
@@ -22,13 +23,11 @@ struct WebSocketDisconnected {
     id: SessionId
 }
 
-#[derive(Message)]
-#[rtype(result = "CreateRoomResponse")]
-struct CreateRoom;
-
 struct PictionaryWebSocketSession {
     id: SessionId,
     room_id: String,
+    // The room asked for in the URL; None when creating a new room
+    requested_room_id: Option<String>,
     addr: Addr<PictionaryServer>
 }
 
@@ -39,15 +38,19 @@ impl Actor for PictionaryWebSocketSession {
         println!("PictionaryWebSocketSession started");
         self.addr.send(WebSocketConnected {
             addr: context.address().recipient(),
-            room_id: self.room_id.clone(),
+            room_id: self.requested_room_id.clone(),
         })
         .into_actor(self)
         .then(|response, actor, context| {
             match response {
                 Ok(response) => {
                     match response {
-                        WebSocketConnectedResult::JoinedRoom { id } => {
+                        WebSocketConnectedResult::JoinedRoom { id, room_id, created } => {
                             actor.id = id;
+                            actor.room_id = room_id.clone();
+                            if created {
+                                context.text(serde_json::json!({ "roomCreated": room_id }).to_string());
+                            }
                         },
                         WebSocketConnectedResult::RoomNotFound => {
                             context.text(serde_json::to_string(&response).unwrap());
@@ -132,9 +135,25 @@ async fn ws_handler(
     info: web::Path<String>,
 ) -> Result<HttpResponse, Error> {
     println!("Opening socket for room: {:?}", info);
+    let room_id = info.to_lowercase();
     ws::start(PictionaryWebSocketSession {
         id: Uuid::new_v4(),
-        room_id: info.to_lowercase(),
+        room_id: room_id.clone(),
+        requested_room_id: Some(room_id),
+        addr: server.get_ref().clone(),
+    }, &req, stream)
+}
+
+async fn create_room_ws_handler(
+    req: HttpRequest,
+    stream: web::Payload,
+    server: web::Data<Addr<PictionaryServer>>,
+) -> Result<HttpResponse, Error> {
+    println!("Opening socket to create a room");
+    ws::start(PictionaryWebSocketSession {
+        id: Uuid::new_v4(),
+        room_id: String::new(),
+        requested_room_id: None,
         addr: server.get_ref().clone(),
     }, &req, stream)
 }
@@ -200,6 +219,7 @@ struct PictionaryServer {
     sessions_by_id: HashMap<SessionId, Recipient<WsEvent>>,
     sessions_by_room_id: HashMap<String, Vec<SessionId>>, // room id / session ids
     models_by_room_id: HashMap<String, PictionaryModel>,
+    room_by_session_id: HashMap<SessionId, String>,
 }
 
 impl Default for PictionaryServer {
@@ -208,6 +228,7 @@ impl Default for PictionaryServer {
             sessions_by_id: HashMap::new(),
             sessions_by_room_id: HashMap::new(),
             models_by_room_id: HashMap::new(),
+            room_by_session_id: HashMap::new(),
         }
     }
 }
@@ -218,7 +239,7 @@ impl Actor for PictionaryServer {
 
 #[derive(Serialize)]
 enum WebSocketConnectedResult {
-    JoinedRoom { id: SessionId },
+    JoinedRoom { id: SessionId, room_id: String, created: bool },
     RoomNotFound
 }
 
@@ -235,27 +256,54 @@ where
 }
 
 
+impl PictionaryServer {
+    fn new_room_id(&self) -> String {
+        let letters: Vec<char> = vec!['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z'];
+        let mut rng = rand::thread_rng();
+        loop {
+            let room: String = letters.choose_multiple(&mut rng, 4).collect::<String>();
+            if !self.sessions_by_room_id.contains_key(&room) {
+                return room;
+            }
+        }
+    }
+}
+
+// A room exists only while at least one session is in it: it is created
+// together with its first session and removed when its last session leaves.
 impl Handler<WebSocketConnected> for PictionaryServer {
     type Result = WebSocketConnectedResult;
 
     fn handle(&mut self, msg: WebSocketConnected, _: &mut Context<Self>) -> Self::Result {
-        println!("Someone joined room with id: {:?}", msg.room_id);
-        // TODO: send player joined message to all sessions in room
         let id = Uuid::new_v4();
-        self.sessions_by_id.insert(id, msg.addr);
-        match self.sessions_by_room_id.get_mut(&msg.room_id) {
-            Some(sessions) => {
-                sessions.push(id);
-                let model = self.models_by_room_id.get_mut(&msg.room_id).unwrap();
-                let session = self.sessions_by_id.get(&id).unwrap();
-                if sessions.len() == 1 {
-                    model.current_session_id = Some(id);
-                    session.do_send(WsEvent::NewWord(model.current_word.clone()));
-                }
-                session.do_send(WsEvent::PathSet(model.paths.clone()));
-                WebSocketConnectedResult::JoinedRoom { id }
+        match msg.room_id {
+            None => {
+                let room_id = self.new_room_id();
+                println!("Creating room {}...", room_id);
+                let mut model = PictionaryModel::default();
+                model.current_session_id = Some(id);
+                msg.addr.do_send(WsEvent::NewWord(model.current_word.clone()));
+                msg.addr.do_send(WsEvent::PathSet(model.paths.clone()));
+                self.models_by_room_id.insert(room_id.clone(), model);
+                self.sessions_by_room_id.insert(room_id.clone(), vec![id]);
+                self.sessions_by_id.insert(id, msg.addr);
+                self.room_by_session_id.insert(id, room_id.clone());
+                WebSocketConnectedResult::JoinedRoom { id, room_id, created: true }
             }
-            None => WebSocketConnectedResult::RoomNotFound
+            Some(room_id) => {
+                println!("Someone joined room with id: {:?}", room_id);
+                // TODO: send player joined message to all sessions in room
+                match (self.sessions_by_room_id.get_mut(&room_id), self.models_by_room_id.get(&room_id)) {
+                    (Some(sessions), Some(model)) => {
+                        sessions.push(id);
+                        msg.addr.do_send(WsEvent::PathSet(model.paths.clone()));
+                        self.sessions_by_id.insert(id, msg.addr);
+                        self.room_by_session_id.insert(id, room_id.clone());
+                        WebSocketConnectedResult::JoinedRoom { id, room_id, created: false }
+                    }
+                    _ => WebSocketConnectedResult::RoomNotFound,
+                }
+            }
         }
     }
 }
@@ -265,68 +313,30 @@ impl Handler<WebSocketDisconnected> for PictionaryServer {
 
     fn handle(&mut self, msg: WebSocketDisconnected, _: &mut Self::Context) {
         println!("Someone disconnected");
-
-        let mut rooms_to_remove: Vec<String> = vec![];
-        if self.sessions_by_id.remove(&msg.id).is_some() {
-            for (room_id, sessions) in &mut self.sessions_by_room_id {
-                match sessions.iter().position(|&x| x == msg.id) {
-                    Some(index) => { sessions.remove(index); },
-                    None => ()
-                }
-                // If the drawer left, hand the turn to the next remaining session
-                if let Some(model) = self.models_by_room_id.get_mut(room_id) {
-                    if model.current_session_id == Some(msg.id) {
-                        model.current_session_id = sessions.first().copied();
-                        if let Some(next_id) = model.current_session_id {
-                            if let Some(addr) = self.sessions_by_id.get(&next_id) {
-                                addr.do_send(WsEvent::NewWord(model.current_word.clone()));
-                            }
-                        }
-                    }
-                }
-                // TODO: maybe send message to room about disconnect
-                if sessions.is_empty() {
-                    rooms_to_remove.push(room_id.clone());
-                }
-            }
-        }
-        for room_id in rooms_to_remove {
+        self.sessions_by_id.remove(&msg.id);
+        let room_id = match self.room_by_session_id.remove(&msg.id) {
+            Some(room_id) => room_id,
+            None => return,
+        };
+        let sessions = match self.sessions_by_room_id.get_mut(&room_id) {
+            Some(sessions) => sessions,
+            None => return,
+        };
+        sessions.retain(|&x| x != msg.id);
+        // TODO: maybe send message to room about disconnect
+        if sessions.is_empty() {
             self.sessions_by_room_id.remove(&room_id);
             self.models_by_room_id.remove(&room_id);
+            return;
         }
-    }
-}
-
-impl<A, M> actix::dev::MessageResponse<A, M> for CreateRoomResponse
-where
-    A: Actor,
-    M: Message<Result = CreateRoomResponse>,
-{
-    fn handle(self, ctx: &mut A::Context, tx: Option<actix::dev::OneshotSender<M::Result>>) {
-        if let Some(tx) = tx {
-            tx.send(self);
-        }
-    }
-}
-
-impl Handler<CreateRoom> for PictionaryServer {
-    type Result = CreateRoomResponse;
-
-    fn handle(&mut self, _msg: CreateRoom, _: &mut Self::Context) -> Self::Result {
-        let letters: Vec<char> = vec!['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z'];
-        let mut rng = rand::thread_rng();
-        let mut room: String = letters.choose_multiple(&mut rng, 4).collect::<String>();
-        while self.sessions_by_room_id.contains_key(&room) {
-            room = letters.choose_multiple(&mut rng, 4).collect::<String>();
-        }
-        println!("Creating room {}...", room);
-
-        self.sessions_by_room_id.insert(room.clone(), vec![]);
-        let model = PictionaryModel::default();
-        self.models_by_room_id.insert(room.clone(), model.clone());
-        CreateRoomResponse {
-            room,
-            model
+        // If the drawer left, hand the turn to the next remaining session
+        if let Some(model) = self.models_by_room_id.get_mut(&room_id) {
+            if model.current_session_id == Some(msg.id) {
+                model.current_session_id = sessions.first().copied();
+                if let Some(addr) = model.current_session_id.and_then(|next| self.sessions_by_id.get(&next)) {
+                    addr.do_send(WsEvent::NewWord(model.current_word.clone()));
+                }
+            }
         }
     }
 }
@@ -403,17 +413,6 @@ impl Handler<WsRoomEvent> for PictionaryServer {
     }
 }
 
-#[derive(Serialize)]
-struct CreateRoomResponse {
-    room: String,
-    model: PictionaryModel
-}
-
-async fn create_room(server: web::Data<Addr<PictionaryServer>>) -> impl Responder {
-    let response: CreateRoomResponse = server.send(CreateRoom).await.unwrap();
-    HttpResponse::Ok().json(response)
-}
-
 #[actix_rt::main]
 async fn main() -> std::io::Result<()> {
     std::env::set_var("RUST_LOG", "my_errors=debug,actix_web=info");
@@ -426,7 +425,7 @@ async fn main() -> std::io::Result<()> {
         App::new()
             .wrap(Logger::default())
             .data(pictionary_server.clone())
-            .route("/api/v1/rooms", web::post().to(create_room))
+            .route("/api/v1/rooms/ws", web::get().to(create_room_ws_handler))
             .route("/api/v1/rooms/{roomId}/ws", web::get().to(ws_handler))
             .service(fs::Files::new("/", "../frontend/dist").index_file("index.html"))
     });

@@ -33,6 +33,9 @@
 				paths = [[]];
 				currentWord = action.payload;
 				return;
+			case 'roomCreated':
+				room = action.payload;
+				return;
 			case 'RoomNotFound':
 				roomNotFound = true;
 				return;
@@ -86,30 +89,37 @@
 	const location = window.location;
 	// const location = { protocol: 'https:', host: 'pictionary.motingo.com', port: '3000' };
 
-	async function joinRoom(roomToJoin) {
+	// Connects to an existing room, or creates a new one when roomToJoin is
+	// undefined (the server sends a roomCreated message with the new code).
+	function connect(roomToJoin) {
 			roomNotFound = false;
-			socket = new WebSocket(`${location.protocol === "http:" ? "ws" : "wss"}://${location.host}/api/v1/rooms/${roomToJoin}/ws`);
+			createRoomFailed = false;
+			const path = roomToJoin ? `${roomToJoin}/ws` : 'ws';
+			socket = new WebSocket(`${location.protocol === "http:" ? "ws" : "wss"}://${location.host}/api/v1/rooms/${path}`);
 			socket.onerror = socketError;
-			socket.onclose = socketClose;
+			socket.onclose = () => {
+				// Closed before the server ever told us the room code
+				if (!roomToJoin && !room) {
+					createRoomFailed = true;
+				}
+				socketClose();
+			};
 			socket.onopen = () => {
-				room = roomToJoin;
+				if (roomToJoin) {
+					room = roomToJoin;
+				}
 				inputRoom = '';
 				socketOpen();
 			};
 			socket.onmessage = socketMessage;
-			console.log(socket);
 	}
 
-	async function createRoom() {
-		createRoomFailed = false;
-		const response = await fetch(`${location.protocol}//${location.host}/api/v1/rooms`, { method: "POST" });
-		if (response.ok) {
-			const json = await response.json();
-			room = json.room;
-			joinRoom(room);
-		} else {
-			createRoomFailed = true;
-		}
+	function joinRoom(roomToJoin) {
+		connect(roomToJoin);
+	}
+
+	function createRoom() {
+		connect(undefined);
 	}
 
 	let isDrawing = false;
