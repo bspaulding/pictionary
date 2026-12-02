@@ -6,6 +6,27 @@
 	let socket;
 	let paths = [[]];
 	let roomNotFound = false;
+
+	const ROOM_STORAGE_KEY = 'pictionary:room';
+
+	// localStorage can throw (private mode, disabled storage); treat that as "nothing stored"
+	function readStoredRoom() {
+		try {
+			return localStorage.getItem(ROOM_STORAGE_KEY) || undefined;
+		} catch (e) {
+			return undefined;
+		}
+	}
+	function storeRoom(code) {
+		try {
+			localStorage.setItem(ROOM_STORAGE_KEY, code);
+		} catch (e) {}
+	}
+	function clearStoredRoom() {
+		try {
+			localStorage.removeItem(ROOM_STORAGE_KEY);
+		} catch (e) {}
+	}
 	function closePath() {
 		paths = [...paths, []];
 	}
@@ -35,9 +56,12 @@
 				return;
 			case 'roomCreated':
 				room = action.payload;
+				storeRoom(action.payload);
 				return;
 			case 'RoomNotFound':
 				roomNotFound = true;
+				// The stored room no longer exists, so don't try to rejoin it again
+				clearStoredRoom();
 				return;
 			case 'nextRound':
 				currentWord = undefined;
@@ -54,6 +78,7 @@
 
 	function socketClose() {
 		console.log("socket closed");
+		isSocketOpen = false;
 		room = undefined;
 		paths = [[]];
 	}
@@ -107,6 +132,7 @@
 			socket.onopen = () => {
 				if (roomToJoin) {
 					room = roomToJoin;
+					storeRoom(roomToJoin);
 				}
 				inputRoom = '';
 				socketOpen();
@@ -120,6 +146,20 @@
 
 	function createRoom() {
 		connect(undefined);
+	}
+
+	// Closing the socket makes the server remove us from the room
+	function leaveRoom() {
+		clearStoredRoom();
+		if (socket) {
+			socket.close();
+		}
+	}
+
+	// Auto-rejoin the room from before a page refresh, if there was one
+	const storedRoom = readStoredRoom();
+	if (storedRoom) {
+		joinRoom(storedRoom);
 	}
 
 	let isDrawing = false;
@@ -193,6 +233,9 @@
 	{#if room}
 		<div class="row space-between">
 		<p>ROOM<br/><span class="room">{room}</span></p>
+		<button on:click={leaveRoom}>
+			Leave Room
+		</button>
 		{#if currentWord}
 		<p>Your turn! The word is<br/>
 		<span class="current-word">{currentWord}</span></p>
