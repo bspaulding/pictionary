@@ -8,7 +8,7 @@ edition = "2021"
 
 [dependencies]
 actix = "0.13.0"
-actix-web = "4"
+actix-web = { version = "4", default-features = false, features = ["macros", "compress-brotli", "compress-gzip", "compress-zstd", "unicode", "compat", "ws"] }
 actix-rt = "2.7.0"
 actix-files = "0.7"
 actix-web-actors = "4.1.0"
