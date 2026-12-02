@@ -185,7 +185,7 @@
 		<p>ROOM<br/><span class="room">{room}</span></p>
 		{#if currentWord}
 		<p>Your turn! The word is<br/>
-		<span class="current-word">{currentWord}<span></p>
+		<span class="current-word">{currentWord}</span></p>
 		{/if}
 		</div>
 		{#if currentWord}
