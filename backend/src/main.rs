@@ -273,6 +273,17 @@ impl Handler<WebSocketDisconnected> for PictionaryServer {
                     Some(index) => { sessions.remove(index); },
                     None => ()
                 }
+                // If the drawer left, hand the turn to the next remaining session
+                if let Some(model) = self.models_by_room_id.get_mut(room_id) {
+                    if model.current_session_id == Some(msg.id) {
+                        model.current_session_id = sessions.first().copied();
+                        if let Some(next_id) = model.current_session_id {
+                            if let Some(addr) = self.sessions_by_id.get(&next_id) {
+                                addr.do_send(WsEvent::NewWord(model.current_word.clone()));
+                            }
+                        }
+                    }
+                }
                 // TODO: maybe send message to room about disconnect
                 if sessions.is_empty() {
                     rooms_to_remove.push(room_id.clone());
